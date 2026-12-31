@@ -1,0 +1,2000 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#070a16">
+  <title>ORBIT RUSH</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070a16;
+      --cyan: #64f5ff;
+      --muted: #8c9bbd;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #gameShell {
+      position: relative;
+      width: min(100vw, 160dvh);
+      height: min(100dvh, 62.5vw);
+      overflow: hidden;
+      background: #080c1b;
+      isolation: isolate;
+    }
+
+    #gameCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: pointer;
+      outline: none;
+    }
+
+    #muteBtn {
+      position: absolute;
+      z-index: 5;
+      top: clamp(10px, 2.4%, 18px);
+      right: clamp(10px, 2.4%, 20px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-width: 96px;
+      padding: 9px 12px;
+      border: 1px solid rgba(112, 220, 255, 0.25);
+      border-radius: 8px;
+      background: rgba(9, 17, 37, 0.78);
+      color: #b9d8f2;
+      font: 700 10px/1.1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: 1px;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      transition:
+        background 160ms ease,
+        border-color 160ms ease,
+        color 160ms ease,
+        transform 160ms ease;
+    }
+
+    #muteBtn:hover {
+      border-color: rgba(100, 245, 255, 0.7);
+      background: rgba(15, 31, 58, 0.95);
+      color: #ffffff;
+    }
+
+    #muteBtn:active {
+      transform: scale(0.96);
+    }
+
+    #muteBtn:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 3px;
+    }
+
+    #muteIcon {
+      font-size: 14px;
+      line-height: 1;
+    }
+
+    @media (max-width: 600px) {
+      #muteBtn {
+        min-width: 82px;
+        gap: 5px;
+        padding: 8px 9px;
+        font-size: 9px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main id="gameShell" aria-label="Orbit Rush game">
+    <canvas id="gameCanvas" width="960" height="600" aria-label="Orbit Rush gameplay area">
+      Your browser does not support HTML5 Canvas.
+    </canvas>
+
+    <button id="muteBtn" type="button" aria-label="Toggle sound" aria-pressed="false">
+      <span id="muteIcon" aria-hidden="true">♫</span>
+      <span id="muteLabel">SOUND ON</span>
+    </button>
+  </main>
+
+  <script>
+    "use strict";
+
+    // ============================================================
+    // CONFIG
+    // ============================================================
+
+    const CONFIG = Object.freeze({
+      WORLD_WIDTH: 960,
+      WORLD_HEIGHT: 600,
+
+      CENTER_X: 480,
+      CENTER_Y: 300,
+
+      ORBIT_RADIUS: 136,
+      STAR_RADIUS: 35,
+
+      SHIP_SIZE: 10,
+      SHIP_HIT_SCALE: 0.8,
+      ASTEROID_HIT_SCALE: 0.8,
+
+      START_ANGULAR_SPEED: 0.9,
+      LOW_ANGULAR_SPEED: 0.9,
+      HIGH_ANGULAR_SPEED: 3.15,
+      SPEED_EASING: 5.2,
+
+      BASE_SPAWN_INTERVAL: 1.15,
+      MIN_SPAWN_INTERVAL: 0.40,
+      SPAWN_DIFFICULTY_RATE: 0.023,
+      BASE_ASTEROID_SPEED: 78,
+      ASTEROID_SPEED_INCREASE: 1.15,
+      MAX_ASTEROID_SPEED: 155,
+      MAX_ASTEROIDS: 48,
+
+      NEAR_MISS_ZONE: 31,
+      COMBO_GRACE_TIME: 1.5,
+      COMBO_DECAY_INTERVAL: 0.55,
+      MAX_COMBO: 8,
+      NEAR_MISS_BONUS: 25,
+
+      DISTANCE_SCORE_DIVISOR: 12,
+
+      MAX_PARTICLES: 300,
+      NEAR_MISS_PARTICLES: 13,
+      CRASH_PARTICLES: 105,
+      PARTICLE_DRAG: 0.985,
+      PARTICLE_GRAVITY: 16,
+
+      MAX_TRAIL_POINTS: 36,
+      TRAIL_BASE_LENGTH: 8,
+      TRAIL_MAX_LENGTH: 34,
+
+      MAX_DELTA_TIME: 0.05,
+      CRASH_HITSTOP: 0.1,
+      CRASH_SCREEN_DURATION: 0.72,
+
+      BEST_SCORE_KEY: "orbitRush.bestScore.v1",
+      MUTE_KEY: "orbitRush.muted.v1"
+    });
+
+    const TAU = Math.PI * 2;
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const muteButton = document.getElementById("muteBtn");
+    const muteIcon = document.getElementById("muteIcon");
+    const muteLabel = document.getElementById("muteLabel");
+
+    // ============================================================
+    // STATE
+    // ============================================================
+
+    let gameState = "title";
+    let stateAge = 0;
+    let worldClock = 0;
+
+    let score = 0;
+    let finalScore = 0;
+    let bestScore = 0;
+    let isNewBest = false;
+
+    let elapsedTime = 0;
+    let playerAngle = -Math.PI / 2;
+    let angularSpeed = CONFIG.START_ANGULAR_SPEED;
+    let targetAngularSpeed = CONFIG.LOW_ANGULAR_SPEED;
+
+    let shipX = CONFIG.CENTER_X;
+    let shipY = CONFIG.CENTER_Y - CONFIG.ORBIT_RADIUS;
+
+    let comboCount = 0;
+    let comboAge = 0;
+    let comboDecayClock = 0;
+    let maxComboReached = 1;
+    let comboPulse = 0;
+
+    let spawnTimer = 0;
+    let crashTimer = 0;
+    let hitstopRemaining = 0;
+
+    let shakeTime = 0;
+    let shakeDuration = 0;
+    let shakeMagnitude = 0;
+
+    let asteroids = [];
+    let particles = [];
+    let scorePopups = [];
+
+    let trailPoints = [];
+    let trailHead = 0;
+    let trailCount = 0;
+    let trailTimer = 0;
+
+    let pointerIds = new Set();
+    let spaceHeld = false;
+    let arrowUpHeld = false;
+    let isHolding = false;
+
+    let canvasScaleX = 1;
+    let canvasScaleY = 1;
+
+    let muted = false;
+    let audioContext = null;
+    let masterGain = null;
+    let humOscillator = null;
+    let humGain = null;
+    let humLfo = null;
+    let humLfoDepth = null;
+
+    let lastFrameTime = performance.now();
+
+    // ============================================================
+    // STORAGE
+    // ============================================================
+
+    function loadStorageValue(key, fallback) {
+      try {
+        const value = localStorage.getItem(key);
+        return value === null ? fallback : value;
+      } catch {
+        return fallback;
+      }
+    }
+
+    function saveStorageValue(key, value) {
+      try {
+        localStorage.setItem(key, String(value));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function loadBestScore() {
+      const saved = Number.parseInt(
+        loadStorageValue(CONFIG.BEST_SCORE_KEY, "0"),
+        10
+      );
+
+      return Number.isFinite(saved) && saved >= 0 ? saved : 0;
+    }
+
+    function loadMuteSetting() {
+      return loadStorageValue(CONFIG.MUTE_KEY, "false") === "true";
+    }
+
+    bestScore = loadBestScore();
+    muted = loadMuteSetting();
+
+    // ============================================================
+    // UTILITIES
+    // ============================================================
+
+    function random(min, max) {
+      return min + Math.random() * (max - min);
+    }
+
+    function randomInt(min, max) {
+      return Math.floor(random(min, max + 1));
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
+    }
+
+    function lerp(a, b, amount) {
+      return a + (b - a) * amount;
+    }
+
+    function easeOutCubic(t) {
+      return 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+    }
+
+    function easeOutBack(t) {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      const x = clamp(t, 0, 1);
+      return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+    }
+
+    function getComboMultiplier() {
+      return Math.max(1, Math.min(CONFIG.MAX_COMBO, comboCount));
+    }
+
+    function formatScore(value) {
+      return Math.floor(value).toLocaleString("en-US");
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+
+      const backingWidth = Math.max(1, Math.round(rect.width * dpr));
+      const backingHeight = Math.max(1, Math.round(rect.height * dpr));
+
+      if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+        canvas.width = backingWidth;
+        canvas.height = backingHeight;
+      }
+
+      canvasScaleX = canvas.width / CONFIG.WORLD_WIDTH;
+      canvasScaleY = canvas.height / CONFIG.WORLD_HEIGHT;
+
+      ctx.setTransform(canvasScaleX, 0, 0, canvasScaleY, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+    }
+
+    window.addEventListener("resize", resizeCanvas, { passive: true });
+    window.addEventListener("orientationchange", resizeCanvas, { passive: true });
+    resizeCanvas();
+
+    // ============================================================
+    // AUDIO
+    // ============================================================
+
+    function ensureAudio() {
+      if (audioContext) {
+        if (audioContext.state === "suspended") {
+          audioContext.resume().catch(() => {});
+        }
+        return;
+      }
+
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+
+      if (!AudioContextClass) {
+        return;
+      }
+
+      try {
+        audioContext = new AudioContextClass();
+
+        masterGain = audioContext.createGain();
+        masterGain.gain.value = muted ? 0 : 0.8;
+        masterGain.connect(audioContext.destination);
+
+        // Continuous soft orbit hum.
+        humOscillator = audioContext.createOscillator();
+        humOscillator.type = "sine";
+        humOscillator.frequency.value = 55;
+
+        humGain = audioContext.createGain();
+        humGain.gain.value = 0.005;
+
+        humOscillator.connect(humGain);
+        humGain.connect(masterGain);
+        humOscillator.start();
+
+        // Gentle amplitude pulse for the orbit hum.
+        humLfo = audioContext.createOscillator();
+        humLfo.type = "sine";
+        humLfo.frequency.value = 1.7;
+
+        humLfoDepth = audioContext.createGain();
+        humLfoDepth.gain.value = 0.0022;
+
+        humLfo.connect(humLfoDepth);
+        humLfoDepth.connect(humGain.gain);
+        humLfo.start();
+
+        audioContext.resume().catch(() => {});
+      } catch {
+        audioContext = null;
+        masterGain = null;
+      }
+    }
+
+    function updateAudioHum() {
+      if (!audioContext || !humOscillator || !humGain) {
+        return;
+      }
+
+      if (audioContext.state === "suspended") {
+        return;
+      }
+
+      const speedRatio = clamp(
+        (angularSpeed - CONFIG.LOW_ANGULAR_SPEED) /
+        (CONFIG.HIGH_ANGULAR_SPEED - CONFIG.LOW_ANGULAR_SPEED),
+        0,
+        1
+      );
+
+      const frequency = 48 + speedRatio * 65;
+      const pulse = 0.7 + 0.3 * Math.sin(worldClock * 4.5);
+      const volume = 0.004 + speedRatio * 0.009;
+
+      humOscillator.frequency.setTargetAtTime(
+        frequency,
+        audioContext.currentTime,
+        0.08
+      );
+
+      humGain.gain.setTargetAtTime(
+        volume * pulse,
+        audioContext.currentTime,
+        0.08
+      );
+    }
+
+    function playTone(frequency, duration, volume, type = "sine", endFrequency = null) {
+      if (muted || !audioContext || !masterGain) {
+        return;
+      }
+
+      try {
+        const now = audioContext.currentTime;
+        const oscillator = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+
+        oscillator.type = type;
+        oscillator.frequency.setValueAtTime(frequency, now);
+
+        if (endFrequency !== null) {
+          oscillator.frequency.exponentialRampToValueAtTime(
+            Math.max(1, endFrequency),
+            now + duration
+          );
+        }
+
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(
+          Math.max(0.0002, volume),
+          now + 0.012
+        );
+        gain.gain.exponentialRampToValueAtTime(
+          0.0001,
+          now + duration
+        );
+
+        oscillator.connect(gain);
+        gain.connect(masterGain);
+
+        oscillator.start(now);
+        oscillator.stop(now + duration + 0.02);
+      } catch {
+        // Audio is optional. Gameplay continues if sound creation fails.
+      }
+    }
+
+    function playNearMissSound(comboLevel) {
+      const pitch = 480 + comboLevel * 145;
+      playTone(pitch, 0.13, 0.075, "triangle", pitch * 1.22);
+    }
+
+    function playUiClick() {
+      playTone(620, 0.075, 0.045, "sine", 350);
+    }
+
+    function playCrashSound() {
+      if (muted || !audioContext || !masterGain) {
+        return;
+      }
+
+      try {
+        const now = audioContext.currentTime;
+
+        // Low oscillator rumble.
+        const rumble = audioContext.createOscillator();
+        const rumbleGain = audioContext.createGain();
+
+        rumble.type = "sawtooth";
+        rumble.frequency.setValueAtTime(92, now);
+        rumble.frequency.exponentialRampToValueAtTime(28, now + 0.48);
+
+        rumbleGain.gain.setValueAtTime(0.0001, now);
+        rumbleGain.gain.exponentialRampToValueAtTime(0.22, now + 0.025);
+        rumbleGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+
+        rumble.connect(rumbleGain);
+        rumbleGain.connect(masterGain);
+        rumble.start(now);
+        rumble.stop(now + 0.55);
+
+        // Short filtered noise burst.
+        const sampleRate = audioContext.sampleRate;
+        const buffer = audioContext.createBuffer(
+          1,
+          Math.floor(sampleRate * 0.32),
+          sampleRate
+        );
+
+        const channel = buffer.getChannelData(0);
+
+        for (let i = 0; i < channel.length; i++) {
+          channel[i] = Math.random() * 2 - 1;
+        }
+
+        const noise = audioContext.createBufferSource();
+        const filter = audioContext.createBiquadFilter();
+        const noiseGain = audioContext.createGain();
+
+        noise.buffer = buffer;
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(1000, now);
+        filter.frequency.exponentialRampToValueAtTime(180, now + 0.28);
+
+        noiseGain.gain.setValueAtTime(0.0001, now);
+        noiseGain.gain.exponentialRampToValueAtTime(0.2, now + 0.015);
+        noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+
+        noise.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(masterGain);
+
+        noise.start(now);
+        noise.stop(now + 0.32);
+      } catch {
+        // Keep the crash sequence working even if audio is unavailable.
+      }
+    }
+
+    function setMuteButton() {
+      muteIcon.textContent = muted ? "♪" : "♫";
+      muteLabel.textContent = muted ? "SOUND OFF" : "SOUND ON";
+      muteButton.setAttribute("aria-pressed", String(muted));
+      muteButton.style.color = muted ? "#8c9bbd" : "#b9faff";
+    }
+
+    function toggleMute() {
+      ensureAudio();
+
+      muted = !muted;
+      saveStorageValue(CONFIG.MUTE_KEY, muted);
+
+      if (audioContext && masterGain) {
+        masterGain.gain.setTargetAtTime(
+          muted ? 0 : 0.8,
+          audioContext.currentTime,
+          0.025
+        );
+      }
+
+      setMuteButton();
+
+      if (!muted) {
+        playUiClick();
+      }
+    }
+
+    muteButton.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+    });
+
+    muteButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleMute();
+    });
+
+    muteButton.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+    });
+
+    muteButton.addEventListener("keyup", (event) => {
+      event.stopPropagation();
+    });
+
+    setMuteButton();
+
+    // ============================================================
+    // PARTICLES
+    // ============================================================
+
+    function emitParticles(x, y, count, options = {}) {
+      const spread = options.spread ?? TAU;
+      const baseSpeed = options.speed ?? 100;
+      const minSpeed = options.minSpeed ?? baseSpeed * 0.45;
+      const maxSpeed = options.maxSpeed ?? baseSpeed;
+      const minLife = options.minLife ?? 0.25;
+      const maxLife = options.maxLife ?? 0.7;
+      const minSize = options.minSize ?? 1.5;
+      const maxSize = options.maxSize ?? 3.5;
+      const gravity = options.gravity ?? CONFIG.PARTICLE_GRAVITY;
+      const colors = options.colors ?? ["#64f5ff", "#a3ffff", "#ffffff"];
+
+      for (let i = 0; i < count; i++) {
+        if (particles.length >= CONFIG.MAX_PARTICLES) {
+          break;
+        }
+
+        const angle = random(0, spread) + (options.startAngle ?? 0);
+        const speed = random(minSpeed, maxSpeed);
+        const life = random(minLife, maxLife);
+
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life,
+          maxLife: life,
+          size: random(minSize, maxSize),
+          gravity,
+          drag: options.drag ?? CONFIG.PARTICLE_DRAG,
+          color: colors[randomInt(0, colors.length - 1)]
+        });
+      }
+    }
+
+    function updateParticles(dt) {
+      let writeIndex = 0;
+
+      for (let i = 0; i < particles.length; i++) {
+        const particle = particles[i];
+
+        particle.life -= dt;
+
+        if (particle.life <= 0) {
+          continue;
+        }
+
+        const drag = Math.pow(particle.drag, dt * 60);
+
+        particle.vx *= drag;
+        particle.vy = particle.vy * drag + particle.gravity * dt;
+
+        particle.x += particle.vx * dt;
+        particle.y += particle.vy * dt;
+
+        particles[writeIndex++] = particle;
+      }
+
+      particles.length = writeIndex;
+    }
+
+    function drawParticles() {
+      for (let i = 0; i < particles.length; i++) {
+        const particle = particles[i];
+        const lifeRatio = clamp(particle.life / particle.maxLife, 0, 1);
+        const radius = particle.size * (0.3 + lifeRatio * 0.7);
+
+        ctx.globalAlpha = lifeRatio;
+        ctx.fillStyle = particle.color;
+
+        ctx.beginPath();
+        ctx.arc(particle.x, particle.y, radius, 0, TAU);
+        ctx.fill();
+      }
+
+      ctx.globalAlpha = 1;
+    }
+
+    // ============================================================
+    // ENTITIES
+    // ============================================================
+
+    function initializeTrail() {
+      trailPoints = [];
+
+      for (let i = 0; i < CONFIG.MAX_TRAIL_POINTS; i++) {
+        trailPoints.push({ x: shipX, y: shipY });
+      }
+
+      trailHead = 0;
+      trailCount = 0;
+      trailTimer = 0;
+    }
+
+    function addTrailPoint() {
+      trailPoints[trailHead].x = shipX;
+      trailPoints[trailHead].y = shipY;
+
+      trailHead = (trailHead + 1) % CONFIG.MAX_TRAIL_POINTS;
+      trailCount = Math.min(
+        trailCount + 1,
+        CONFIG.MAX_TRAIL_POINTS
+      );
+    }
+
+    function getVisibleTrailLength() {
+      const speedRatio = clamp(
+        (angularSpeed - CONFIG.LOW_ANGULAR_SPEED) /
+        (CONFIG.HIGH_ANGULAR_SPEED - CONFIG.LOW_ANGULAR_SPEED),
+        0,
+        1
+      );
+
+      return Math.round(lerp(
+        CONFIG.TRAIL_BASE_LENGTH,
+        CONFIG.TRAIL_MAX_LENGTH,
+        speedRatio
+      ));
+    }
+
+    function spawnAsteroid() {
+      if (asteroids.length >= CONFIG.MAX_ASTEROIDS) {
+        return;
+      }
+
+      const angle = random(0, TAU);
+      const directionX = Math.cos(angle);
+      const directionY = Math.sin(angle);
+
+      const halfWidth = CONFIG.WORLD_WIDTH / 2 - 15;
+      const halfHeight = CONFIG.WORLD_HEIGHT / 2 - 15;
+
+      const distanceX = halfWidth / Math.max(0.001, Math.abs(directionX));
+      const distanceY = halfHeight / Math.max(0.001, Math.abs(directionY));
+      const edgeDistance = Math.min(distanceX, distanceY);
+
+      const x = CONFIG.CENTER_X + directionX * edgeDistance;
+      const y = CONFIG.CENTER_Y + directionY * edgeDistance;
+
+      const difficultySpeed = Math.min(
+        CONFIG.MAX_ASTEROID_SPEED,
+        CONFIG.BASE_ASTEROID_SPEED +
+        elapsedTime * CONFIG.ASTEROID_SPEED_INCREASE
+      );
+
+      const speed = difficultySpeed * random(0.82, 1.16);
+      const curve = random(-17, 17);
+      const tangentStrength = random(-0.23, 0.23);
+
+      const inwardX = -directionX;
+      const inwardY = -directionY;
+      const tangentX = -inwardY;
+      const tangentY = inwardX;
+
+      const size = random(11, 21);
+      const vertexCount = randomInt(7, 10);
+      const vertices = [];
+
+      for (let i = 0; i < vertexCount; i++) {
+        const vertexAngle = (i / vertexCount) * TAU;
+        const radius = random(0.72, 1.08);
+
+        vertices.push({
+          x: Math.cos(vertexAngle) * radius,
+          y: Math.sin(vertexAngle) * radius
+        });
+      }
+
+      asteroids.push({
+        x,
+        y,
+        vx: inwardX * speed + tangentX * speed * tangentStrength,
+        vy: inwardY * speed + tangentY * speed * tangentStrength,
+        curve,
+        size,
+        spin: random(0, TAU),
+        spinSpeed: random(-1.5, 1.5),
+        vertices,
+        grazed: false,
+        color: Math.random() < 0.5 ? "#8a9bb8" : "#a5a9bd"
+      });
+    }
+
+    function updateAsteroids(dt) {
+      let writeIndex = 0;
+
+      for (let i = 0; i < asteroids.length; i++) {
+        const asteroid = asteroids[i];
+
+        const dxToCenter = CONFIG.CENTER_X - asteroid.x;
+        const dyToCenter = CONFIG.CENTER_Y - asteroid.y;
+        const centerDistance = Math.max(
+          1,
+          Math.hypot(dxToCenter, dyToCenter)
+        );
+
+        const nx = dxToCenter / centerDistance;
+        const ny = dyToCenter / centerDistance;
+
+        // A little inward pull and sideways acceleration create curved paths.
+        const acceleration = 7.5;
+        const ax = nx * acceleration - ny * asteroid.curve;
+        const ay = ny * acceleration + nx * asteroid.curve;
+
+        asteroid.vx += ax * dt;
+        asteroid.vy += ay * dt;
+
+        const velocityLength = Math.hypot(asteroid.vx, asteroid.vy);
+        const speedCap = CONFIG.MAX_ASTEROID_SPEED + 35;
+
+        if (velocityLength > speedCap) {
+          const factor = speedCap / velocityLength;
+          asteroid.vx *= factor;
+          asteroid.vy *= factor;
+        }
+
+        asteroid.x += asteroid.vx * dt;
+        asteroid.y += asteroid.vy * dt;
+        asteroid.spin += asteroid.spinSpeed * dt;
+
+        const shipDistance = Math.hypot(
+          asteroid.x - shipX,
+          asteroid.y - shipY
+        );
+
+        const collisionRadius =
+          CONFIG.SHIP_SIZE * CONFIG.SHIP_HIT_SCALE +
+          asteroid.size * CONFIG.ASTEROID_HIT_SCALE;
+
+        // Collision is checked before a near-miss reward.
+        if (shipDistance <= collisionRadius) {
+          triggerCrash();
+          break;
+        }
+
+        // Each asteroid can trigger exactly one near-miss reward.
+        if (
+          !asteroid.grazed &&
+          shipDistance <= collisionRadius + CONFIG.NEAR_MISS_ZONE
+        ) {
+          asteroid.grazed = true;
+          registerNearMiss(asteroid);
+        }
+
+        const distanceFromCenter = Math.hypot(
+          asteroid.x - CONFIG.CENTER_X,
+          asteroid.y - CONFIG.CENTER_Y
+        );
+
+        const outsideWorld =
+          asteroid.x < -60 ||
+          asteroid.x > CONFIG.WORLD_WIDTH + 60 ||
+          asteroid.y < -60 ||
+          asteroid.y > CONFIG.WORLD_HEIGHT + 60;
+
+        const reachedStar = distanceFromCenter < CONFIG.STAR_RADIUS + 3;
+
+        if (!outsideWorld && !reachedStar) {
+          asteroids[writeIndex++] = asteroid;
+        }
+      }
+
+      asteroids.length = writeIndex;
+    }
+
+    function drawAsteroid(asteroid) {
+      ctx.save();
+      ctx.translate(asteroid.x, asteroid.y);
+      ctx.rotate(asteroid.spin);
+
+      ctx.beginPath();
+
+      for (let i = 0; i < asteroid.vertices.length; i++) {
+        const vertex = asteroid.vertices[i];
+        const x = vertex.x * asteroid.size;
+        const y = vertex.y * asteroid.size;
+
+        if (i === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+
+      ctx.closePath();
+
+      const gradient = ctx.createRadialGradient(
+        -asteroid.size * 0.3,
+        -asteroid.size * 0.35,
+        1,
+        0,
+        0,
+        asteroid.size * 1.2
+      );
+
+      gradient.addColorStop(0, "#d2dae8");
+      gradient.addColorStop(0.42, asteroid.color);
+      gradient.addColorStop(1, "#38445d");
+
+      ctx.fillStyle = gradient;
+      ctx.fill();
+
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "rgba(190, 211, 236, 0.42)";
+      ctx.stroke();
+
+      // Small craters add texture without external artwork.
+      ctx.fillStyle = "rgba(19, 28, 46, 0.3)";
+      ctx.beginPath();
+      ctx.arc(-asteroid.size * 0.22, -asteroid.size * 0.1, asteroid.size * 0.15, 0, TAU);
+      ctx.arc(asteroid.size * 0.28, asteroid.size * 0.2, asteroid.size * 0.12, 0, TAU);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    // ============================================================
+    // SHIP AND ORBIT
+    // ============================================================
+
+    function updateShipPosition() {
+      shipX = CONFIG.CENTER_X + Math.cos(playerAngle) * CONFIG.ORBIT_RADIUS;
+      shipY = CONFIG.CENTER_Y + Math.sin(playerAngle) * CONFIG.ORBIT_RADIUS;
+    }
+
+    function drawCenterStar() {
+      const cx = CONFIG.CENTER_X;
+      const cy = CONFIG.CENTER_Y;
+      const pulse = 1 + Math.sin(worldClock * 2.1) * 0.035;
+
+      // Outer atmospheric glow.
+      const glow = ctx.createRadialGradient(cx, cy, 5, cx, cy, 112);
+      glow.addColorStop(0, "rgba(255, 189, 91, 0.23)");
+      glow.addColorStop(0.32, "rgba(255, 137, 69, 0.10)");
+      glow.addColorStop(1, "rgba(255, 110, 56, 0)");
+
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 112, 0, TAU);
+      ctx.fill();
+
+      // Star halo.
+      const halo = ctx.createRadialGradient(cx, cy, 5, cx, cy, 54 * pulse);
+      halo.addColorStop(0, "rgba(255, 252, 218, 0.98)");
+      halo.addColorStop(0.28, "rgba(255, 216, 130, 0.88)");
+      halo.addColorStop(0.62, "rgba(255, 154, 83, 0.48)");
+      halo.addColorStop(1, "rgba(255, 125, 73, 0)");
+
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 54 * pulse, 0, TAU);
+      ctx.fill();
+
+      // Bright core.
+      const core = ctx.createRadialGradient(
+        cx - 9,
+        cy - 10,
+        2,
+        cx,
+        cy,
+        CONFIG.STAR_RADIUS
+      );
+
+      core.addColorStop(0, "#fffbe0");
+      core.addColorStop(0.4, "#ffe19d");
+      core.addColorStop(0.78, "#ffad69");
+      core.addColorStop(1, "#f47b55");
+
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(cx, cy, CONFIG.STAR_RADIUS * pulse, 0, TAU);
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(255, 221, 164, 0.3)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 47 * pulse, 0, TAU);
+      ctx.stroke();
+    }
+
+    function drawOrbitRing() {
+      ctx.save();
+
+      ctx.beginPath();
+      ctx.arc(
+        CONFIG.CENTER_X,
+        CONFIG.CENTER_Y,
+        CONFIG.ORBIT_RADIUS,
+        0,
+        TAU
+      );
+
+      ctx.strokeStyle = "rgba(105, 225, 255, 0.28)";
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([3, 8]);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+
+      // Small orbit markers.
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * TAU;
+        const x = CONFIG.CENTER_X + Math.cos(angle) * CONFIG.ORBIT_RADIUS;
+        const y = CONFIG.CENTER_Y + Math.sin(angle) * CONFIG.ORBIT_RADIUS;
+
+        ctx.globalAlpha = 0.35 + 0.14 * Math.sin(worldClock * 2 + i);
+        ctx.fillStyle = "#84eaff";
+        ctx.beginPath();
+        ctx.arc(x, y, 1.7, 0, TAU);
+        ctx.fill();
+      }
+
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    function drawShipAt(x, y, angle, size = CONFIG.SHIP_SIZE, alpha = 1) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      // The ship points along its orbital direction.
+      ctx.rotate(angle + Math.PI / 2);
+      ctx.globalAlpha = alpha;
+
+      const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, size * 3.3);
+      glow.addColorStop(0, "rgba(102, 244, 255, 0.5)");
+      glow.addColorStop(1, "rgba(102, 244, 255, 0)");
+
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 3.3, 0, TAU);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(size * 1.65, 0);
+      ctx.lineTo(-size * 0.9, -size * 0.78);
+      ctx.lineTo(-size * 0.45, 0);
+      ctx.lineTo(-size * 0.9, size * 0.78);
+      ctx.closePath();
+
+      const shipGradient = ctx.createLinearGradient(
+        -size,
+        -size,
+        size * 1.5,
+        size
+      );
+
+      shipGradient.addColorStop(0, "#a9ffff");
+      shipGradient.addColorStop(0.5, "#53eaf9");
+      shipGradient.addColorStop(1, "#e5ffff");
+
+      ctx.fillStyle = shipGradient;
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(238, 255, 255, 0.9)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Small center cockpit.
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(size * 0.42, 0, size * 0.18, 0, TAU);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawShipTrail() {
+      if (trailCount < 2) {
+        return;
+      }
+
+      const visibleLength = Math.min(
+        trailCount,
+        getVisibleTrailLength()
+      );
+
+      const firstIndex =
+        (trailHead - visibleLength + CONFIG.MAX_TRAIL_POINTS) %
+        CONFIG.MAX_TRAIL_POINTS;
+
+      ctx.save();
+      ctx.lineCap = "round";
+
+      for (let i = 1; i < visibleLength; i++) {
+        const previousIndex =
+          (firstIndex + i - 1) % CONFIG.MAX_TRAIL_POINTS;
+
+        const currentIndex =
+          (firstIndex + i) % CONFIG.MAX_TRAIL_POINTS;
+
+        const previous = trailPoints[previousIndex];
+        const current = trailPoints[currentIndex];
+
+        const progress = i / visibleLength;
+
+        ctx.globalAlpha = progress * 0.36;
+        ctx.strokeStyle = "#5deeff";
+        ctx.lineWidth = 1 + progress * 3.2;
+
+        ctx.beginPath();
+        ctx.moveTo(previous.x, previous.y);
+        ctx.lineTo(current.x, current.y);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+
+    function drawPlayer() {
+      drawShipTrail();
+      drawShipAt(shipX, shipY, playerAngle);
+    }
+
+    // ============================================================
+    // STARFIELD
+    // ============================================================
+
+    const stars = [];
+
+    for (let i = 0; i < 165; i++) {
+      stars.push({
+        x: random(0, CONFIG.WORLD_WIDTH),
+        y: random(0, CONFIG.WORLD_HEIGHT),
+        size: random(0.45, 1.65),
+        phase: random(0, TAU),
+        twinkle: random(0.6, 2.5),
+        blue: Math.random() < 0.55
+      });
+    }
+
+    function drawBackground() {
+      const gradient = ctx.createLinearGradient(
+        0,
+        0,
+        CONFIG.WORLD_WIDTH,
+        CONFIG.WORLD_HEIGHT
+      );
+
+      gradient.addColorStop(0, "#080d20");
+      gradient.addColorStop(0.5, "#0a1022");
+      gradient.addColorStop(1, "#070a17");
+
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, CONFIG.WORLD_WIDTH, CONFIG.WORLD_HEIGHT);
+
+      // Very subtle ambient color around the star.
+      const ambient = ctx.createRadialGradient(
+        CONFIG.CENTER_X,
+        CONFIG.CENTER_Y,
+        40,
+        CONFIG.CENTER_X,
+        CONFIG.CENTER_Y,
+        440
+      );
+
+      ambient.addColorStop(0, "rgba(21, 59, 94, 0.18)");
+      ambient.addColorStop(1, "rgba(8, 14, 31, 0)");
+
+      ctx.fillStyle = ambient;
+      ctx.fillRect(0, 0, CONFIG.WORLD_WIDTH, CONFIG.WORLD_HEIGHT);
+
+      for (let i = 0; i < stars.length; i++) {
+        const star = stars[i];
+        const twinkle =
+          0.45 + 0.4 * (0.5 + 0.5 * Math.sin(
+            worldClock * star.twinkle + star.phase
+          ));
+
+        ctx.globalAlpha = twinkle;
+        ctx.fillStyle = star.blue ? "#9ddfff" : "#e0e9ff";
+
+        ctx.beginPath();
+        ctx.arc(star.x, star.y, star.size, 0, TAU);
+        ctx.fill();
+      }
+
+      ctx.globalAlpha = 1;
+    }
+
+    // ============================================================
+    // COMBO, POPUPS, AND SCREEN EFFECTS
+    // ============================================================
+
+    function registerNearMiss(asteroid) {
+      comboCount = Math.min(CONFIG.MAX_COMBO, comboCount + 1);
+      comboAge = 0;
+      comboDecayClock = 0;
+      comboPulse = 0.2;
+
+      const multiplier = getComboMultiplier();
+      maxComboReached = Math.max(maxComboReached, multiplier);
+
+      const bonus = CONFIG.NEAR_MISS_BONUS * multiplier;
+      score += bonus;
+
+      const popupText = `+${bonus}  x${multiplier}`;
+
+      scorePopups.push({
+        x: asteroid.x,
+        y: asteroid.y - 10,
+        text: popupText,
+        age: 0,
+        duration: 0.8,
+        color: multiplier >= 5 ? "#ffe18b" : "#8cfaff"
+      });
+
+      emitParticles(
+        asteroid.x,
+        asteroid.y,
+        CONFIG.NEAR_MISS_PARTICLES + Math.min(7, multiplier),
+        {
+          speed: 100 + multiplier * 9,
+          minSpeed: 30,
+          maxSpeed: 125 + multiplier * 11,
+          minLife: 0.22,
+          maxLife: 0.65,
+          minSize: 1.4,
+          maxSize: 3.2,
+          gravity: 8,
+          colors: ["#5ff4ff", "#c6ffff", "#ffffff", "#ffd77d"]
+        }
+      );
+
+      addScreenShake(
+        0.8 + multiplier * 0.25,
+        0.11 + multiplier * 0.008
+      );
+
+      playNearMissSound(multiplier);
+    }
+
+    function updateCombo(dt) {
+      comboPulse = Math.max(0, comboPulse - dt);
+
+      if (comboCount <= 0) {
+        return;
+      }
+
+      comboAge += dt;
+
+      if (comboAge > CONFIG.COMBO_GRACE_TIME) {
+        comboDecayClock += dt;
+
+        while (
+          comboDecayClock >= CONFIG.COMBO_DECAY_INTERVAL &&
+          comboCount > 0
+        ) {
+          comboCount--;
+          comboDecayClock -= CONFIG.COMBO_DECAY_INTERVAL;
+          comboPulse = 0.12;
+        }
+
+        if (comboCount === 0) {
+          comboAge = 0;
+          comboDecayClock = 0;
+        }
+      }
+    }
+
+    function addScreenShake(magnitude, duration) {
+      if (magnitude >= shakeMagnitude || shakeTime <= 0) {
+        shakeMagnitude = magnitude;
+        shakeDuration = duration;
+        shakeTime = duration;
+      } else {
+        shakeTime = Math.max(shakeTime, duration);
+      }
+    }
+
+    function updateScreenEffects(dt) {
+      updateParticles(dt);
+
+      let writeIndex = 0;
+
+      for (let i = 0; i < scorePopups.length; i++) {
+        const popup = scorePopups[i];
+        popup.age += dt;
+
+        if (popup.age < popup.duration) {
+          scorePopups[writeIndex++] = popup;
+        }
+      }
+
+      scorePopups.length = writeIndex;
+
+      if (shakeTime > 0) {
+        shakeTime = Math.max(0, shakeTime - dt);
+      }
+    }
+
+    function drawScorePopups() {
+      for (let i = 0; i < scorePopups.length; i++) {
+        const popup = scorePopups[i];
+        const progress = clamp(popup.age / popup.duration, 0, 1);
+        const eased = easeOutCubic(progress);
+        const alpha = 1 - progress;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = "800 13px ui-monospace, monospace";
+        ctx.fillStyle = popup.color;
+        ctx.shadowColor = popup.color;
+        ctx.shadowBlur = 13;
+
+        ctx.fillText(
+          popup.text,
+          popup.x,
+          popup.y - eased * 34
+        );
+
+        ctx.restore();
+      }
+    }
+
+    // ============================================================
+    // GAME FLOW
+    // ============================================================
+
+    function startGame() {
+      if (gameState === "playing") {
+        return;
+      }
+
+      ensureAudio();
+      playUiClick();
+
+      gameState = "playing";
+      stateAge = 0;
+
+      score = 0;
+      finalScore = 0;
+      elapsedTime = 0;
+
+      playerAngle = -Math.PI / 2;
+      angularSpeed = CONFIG.START_ANGULAR_SPEED;
+      targetAngularSpeed = CONFIG.LOW_ANGULAR_SPEED;
+      updateShipPosition();
+
+      comboCount = 0;
+      comboAge = 0;
+      comboDecayClock = 0;
+      maxComboReached = 1;
+      comboPulse = 0;
+
+      spawnTimer = 0.72;
+      crashTimer = 0;
+      hitstopRemaining = 0;
+
+      shakeTime = 0;
+      shakeDuration = 0;
+      shakeMagnitude = 0;
+
+      asteroids = [];
+      particles = [];
+      scorePopups = [];
+
+      initializeTrail();
+
+      updateHoldingState();
+    }
+
+    function triggerCrash() {
+      if (gameState !== "playing") {
+        return;
+      }
+
+      gameState = "crash";
+      stateAge = 0;
+      crashTimer = 0;
+      hitstopRemaining = CONFIG.CRASH_HITSTOP;
+
+      finalScore = Math.floor(score);
+
+      isNewBest = finalScore > bestScore;
+
+      if (isNewBest) {
+        bestScore = finalScore;
+        saveStorageValue(CONFIG.BEST_SCORE_KEY, bestScore);
+      }
+
+      // Capture the achieved combo, then reset the active combo.
+      maxComboReached = Math.max(maxComboReached, getComboMultiplier());
+      comboCount = 0;
+      comboAge = 0;
+      comboDecayClock = 0;
+
+      emitParticles(
+        shipX,
+        shipY,
+        CONFIG.CRASH_PARTICLES,
+        {
+          speed: 220,
+          minSpeed: 55,
+          maxSpeed: 280,
+          minLife: 0.3,
+          maxLife: 1.05,
+          minSize: 1.7,
+          maxSize: 5.3,
+          gravity: 35,
+          drag: 0.97,
+          colors: [
+            "#ffffff",
+            "#bafcff",
+            "#64f5ff",
+            "#ffc777",
+            "#ff8c76"
+          ]
+        }
+      );
+
+      addScreenShake(19, 0.58);
+      playCrashSound();
+    }
+
+    function finishCrashSequence() {
+      gameState = "gameover";
+      stateAge = 0;
+    }
+
+    // ============================================================
+    // INPUT
+    // ============================================================
+
+    function updateHoldingState() {
+      isHolding =
+        pointerIds.size > 0 ||
+        spaceHeld ||
+        arrowUpHeld;
+
+      targetAngularSpeed = isHolding
+        ? CONFIG.HIGH_ANGULAR_SPEED
+        : CONFIG.LOW_ANGULAR_SPEED;
+    }
+
+    function handlePointerDown(event) {
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+
+      ensureAudio();
+
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture is not required for gameplay.
+      }
+
+      if (gameState === "title" || gameState === "gameover") {
+        startGame();
+      }
+
+      if (gameState === "playing") {
+        pointerIds.add(event.pointerId);
+        updateHoldingState();
+      }
+    }
+
+    function handlePointerUp(event) {
+      pointerIds.delete(event.pointerId);
+      updateHoldingState();
+    }
+
+    canvas.addEventListener("pointerdown", handlePointerDown);
+    canvas.addEventListener("pointerup", handlePointerUp);
+    canvas.addEventListener("pointercancel", handlePointerUp);
+    canvas.addEventListener("lostpointercapture", handlePointerUp);
+    canvas.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+    });
+
+    window.addEventListener("keydown", (event) => {
+      const isSpace = event.code === "Space";
+      const isArrowUp = event.code === "ArrowUp";
+
+      if (event.code === "KeyM" && !event.repeat) {
+        event.preventDefault();
+        toggleMute();
+        return;
+      }
+
+      if (isSpace || isArrowUp) {
+        event.preventDefault();
+      }
+
+      if (event.code === "Enter" && !event.repeat) {
+        if (gameState === "title" || gameState === "gameover") {
+          startGame();
+        }
+        return;
+      }
+
+      if (isSpace) {
+        if (!event.repeat && (gameState === "title" || gameState === "gameover")) {
+          startGame();
+        }
+
+        spaceHeld = true;
+        updateHoldingState();
+        return;
+      }
+
+      if (isArrowUp && gameState === "playing") {
+        arrowUpHeld = true;
+        updateHoldingState();
+      }
+    });
+
+    window.addEventListener("keyup", (event) => {
+      if (event.code === "Space") {
+        spaceHeld = false;
+        updateHoldingState();
+      }
+
+      if (event.code === "ArrowUp") {
+        arrowUpHeld = false;
+        updateHoldingState();
+      }
+    });
+
+    window.addEventListener("blur", () => {
+      pointerIds.clear();
+      spaceHeld = false;
+      arrowUpHeld = false;
+      updateHoldingState();
+    });
+
+    // Prevent stale delta time and stuck controls after a hidden tab.
+    document.addEventListener("visibilitychange", () => {
+      lastFrameTime = performance.now();
+
+      if (document.hidden) {
+        pointerIds.clear();
+        spaceHeld = false;
+        arrowUpHeld = false;
+        updateHoldingState();
+
+        if (audioContext && audioContext.state === "running") {
+          audioContext.suspend().catch(() => {});
+        }
+      } else if (audioContext && !muted) {
+        audioContext.resume().catch(() => {});
+      }
+    });
+
+    // ============================================================
+    // UPDATE
+    // ============================================================
+
+    function getSpawnInterval() {
+      return Math.max(
+        CONFIG.MIN_SPAWN_INTERVAL,
+        CONFIG.BASE_SPAWN_INTERVAL /
+        (1 + elapsedTime * CONFIG.SPAWN_DIFFICULTY_RATE)
+      );
+    }
+
+    function updatePlaying(dt) {
+      elapsedTime += dt;
+
+      // Eased acceleration: holding never snaps the ship to a new speed.
+      const speedLerp = Math.min(1, dt * CONFIG.SPEED_EASING);
+      angularSpeed = lerp(
+        angularSpeed,
+        targetAngularSpeed,
+        speedLerp
+      );
+
+      playerAngle += angularSpeed * dt;
+      updateShipPosition();
+
+      // Score comes from the distance travelled along the orbital path.
+      const distanceTravelled =
+        CONFIG.ORBIT_RADIUS * angularSpeed * dt;
+
+      score +=
+        (distanceTravelled / CONFIG.DISTANCE_SCORE_DIVISOR) *
+        getComboMultiplier();
+
+      updateCombo(dt);
+
+      spawnTimer -= dt;
+
+      if (spawnTimer <= 0) {
+        spawnAsteroid();
+        spawnTimer = getSpawnInterval();
+      }
+
+      updateAsteroids(dt);
+
+      if (gameState !== "playing") {
+        return;
+      }
+
+      trailTimer += dt;
+
+      if (trailTimer >= 0.012) {
+        trailTimer = 0;
+        addTrailPoint();
+      }
+
+      updateScreenEffects(dt);
+      updateAudioHum();
+    }
+
+    function updateCrash(dt) {
+      if (hitstopRemaining > 0) {
+        hitstopRemaining = Math.max(0, hitstopRemaining - dt);
+        return;
+      }
+
+      crashTimer += dt;
+      updateScreenEffects(dt);
+
+      if (crashTimer >= CONFIG.CRASH_SCREEN_DURATION) {
+        finishCrashSequence();
+      }
+    }
+
+    function updateTitle(dt) {
+      stateAge += dt;
+
+      // The title demo has its own orbiting ship.
+      playerAngle += 0.74 * dt;
+      updateShipPosition();
+    }
+
+    function update(dt) {
+      worldClock += dt;
+
+      if (gameState === "title") {
+        updateTitle(dt);
+        return;
+      }
+
+      stateAge += dt;
+
+      if (gameState === "playing") {
+        updatePlaying(dt);
+        return;
+      }
+
+      if (gameState === "crash") {
+        updateCrash(dt);
+        return;
+      }
+
+      if (gameState === "gameover") {
+        updateScreenEffects(dt);
+      }
+    }
+
+    // ============================================================
+    // HUD
+    // ============================================================
+
+    function drawHud() {
+      if (gameState !== "playing" && gameState !== "crash") {
+        return;
+      }
+
+      ctx.save();
+      ctx.textBaseline = "top";
+
+      // Score: top-left.
+      ctx.textAlign = "left";
+      ctx.font = "700 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(164, 190, 220, 0.68)";
+      ctx.fillText("SCORE", 36, 25);
+
+      ctx.font = "800 27px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "#effaff";
+      ctx.shadowColor = "rgba(93, 224, 255, 0.26)";
+      ctx.shadowBlur = 12;
+      ctx.fillText(formatScore(score), 34, 40);
+
+      ctx.shadowBlur = 0;
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(151, 173, 206, 0.72)";
+      ctx.fillText(`BEST ${formatScore(bestScore)}`, 36, 75);
+
+      // Combo: top-right. Mute control sits above this area.
+      const multiplier = getComboMultiplier();
+      const pulseProgress = comboPulse > 0
+        ? 1 - comboPulse / 0.2
+        : 1;
+
+      const popScale = comboPulse > 0
+        ? 1 + (easeOutBack(pulseProgress) - 1) * 0.35
+        : 1;
+
+      ctx.textAlign = "right";
+      ctx.font = "700 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(164, 190, 220, 0.68)";
+      ctx.fillText("COMBO", 920, 57);
+
+      ctx.translate(920, 69);
+      ctx.scale(popScale, popScale);
+      ctx.textBaseline = "top";
+
+      ctx.font = "900 25px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = multiplier >= 5 ? "#ffe29b" : "#8cfaff";
+      ctx.shadowColor = multiplier >= 5
+        ? "rgba(255, 206, 123, 0.55)"
+        : "rgba(94, 238, 255, 0.45)";
+      ctx.shadowBlur = 13;
+      ctx.fillText(`x${multiplier}`, 0, 0);
+
+      ctx.restore();
+    }
+
+    // ============================================================
+    // TITLE AND GAME OVER UI
+    // ============================================================
+
+    function drawTitleScreen() {
+      const entrance = easeOutCubic(Math.min(1, stateAge / 0.85));
+      const pulse = 1 + Math.sin(worldClock * 2.2) * 0.018;
+      const titleScale = lerp(0.72, 1, entrance) * pulse;
+      const demoAngle = playerAngle;
+
+      drawOrbitRing();
+      drawCenterStar();
+      drawShipAt(
+        CONFIG.CENTER_X + Math.cos(demoAngle) * CONFIG.ORBIT_RADIUS,
+        CONFIG.CENTER_Y + Math.sin(demoAngle) * CONFIG.ORBIT_RADIUS,
+        demoAngle,
+        CONFIG.SHIP_SIZE * 1.15
+      );
+
+      // Soft title backdrop for legibility.
+      const titleGlow = ctx.createRadialGradient(
+        CONFIG.CENTER_X,
+        208,
+        5,
+        CONFIG.CENTER_X,
+        208,
+        320
+      );
+
+      titleGlow.addColorStop(0, "rgba(26, 60, 92, 0.16)");
+      titleGlow.addColorStop(1, "rgba(9, 14, 28, 0)");
+
+      ctx.fillStyle = titleGlow;
+      ctx.fillRect(120, 80, 720, 260);
+
+      ctx.save();
+      ctx.translate(CONFIG.CENTER_X, 204);
+      ctx.scale(titleScale, titleScale);
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "900 65px ui-sans-serif, system-ui, sans-serif";
+
+      ctx.shadowColor = "rgba(91, 235, 255, 0.55)";
+      ctx.shadowBlur = 27;
+
+      const titleGradient = ctx.createLinearGradient(-290, -30, 290, 35);
+      titleGradient.addColorStop(0, "#e8ffff");
+      titleGradient.addColorStop(0.45, "#76edff");
+      titleGradient.addColorStop(1, "#c4aaff");
+
+      ctx.fillStyle = titleGradient;
+      ctx.fillText("ORBIT RUSH", 0, 0);
+
+      ctx.restore();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "700 11px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(156, 200, 230, 0.85)";
+      ctx.fillText("ONE ORBIT. NO SECOND CHANCES.", CONFIG.CENTER_X, 263);
+
+      const blink = 0.6 + Math.sin(worldClock * 3.3) * 0.4;
+      const promptEntrance = easeOutCubic(
+        clamp((stateAge - 0.35) / 0.9, 0, 1)
+      );
+
+      ctx.globalAlpha = blink * promptEntrance;
+      ctx.font = "800 14px ui-sans-serif, system-ui, sans-serif";
+      ctx.fillStyle = "#e7faff";
+      ctx.shadowColor = "rgba(100, 245, 255, 0.7)";
+      ctx.shadowBlur = 12;
+      ctx.fillText("TAP OR PRESS SPACE TO START", CONFIG.CENTER_X, 443);
+
+      ctx.shadowBlur = 0;
+      ctx.globalAlpha = promptEntrance;
+      ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(151, 183, 215, 0.83)";
+      ctx.fillText("HOLD TO SPEED UP  ·  RELEASE TO SLOW DOWN", CONFIG.CENTER_X, 477);
+
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(112, 148, 184, 0.7)";
+      ctx.fillText(
+        "GRAZE ASTEROIDS TO BUILD YOUR COMBO  ·  M TO MUTE",
+        CONFIG.CENTER_X,
+        502
+      );
+
+      ctx.globalAlpha = 1;
+    }
+
+    function drawCrashLabel() {
+      const alpha = hitstopRemaining > 0
+        ? 1
+        : clamp(1 - crashTimer / CONFIG.CRASH_SCREEN_DURATION, 0, 1);
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "900 32px ui-sans-serif, system-ui, sans-serif";
+      ctx.fillStyle = "#ffffff";
+      ctx.shadowColor = "#ff896e";
+      ctx.shadowBlur = 24;
+      ctx.fillText("IMPACT", CONFIG.CENTER_X, CONFIG.CENTER_Y - 5);
+      ctx.restore();
+    }
+
+    function drawGameOverScreen() {
+      const entrance = easeOutCubic(Math.min(1, stateAge / 0.42));
+
+      ctx.save();
+
+      ctx.fillStyle = `rgba(5, 8, 19, ${0.76 * entrance})`;
+      ctx.fillRect(0, 0, CONFIG.WORLD_WIDTH, CONFIG.WORLD_HEIGHT);
+
+      ctx.globalAlpha = entrance;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      ctx.font = "900 12px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "#ff9a86";
+      ctx.shadowColor = "rgba(255, 112, 99, 0.55)";
+      ctx.shadowBlur = 15;
+      ctx.fillText("RUN TERMINATED", CONFIG.CENTER_X, 177);
+
+      ctx.shadowBlur = 0;
+      ctx.font = "900 47px ui-sans-serif, system-ui, sans-serif";
+      ctx.fillStyle = "#f4fbff";
+      ctx.fillText("GAME OVER", CONFIG.CENTER_X, 225);
+
+      ctx.font = "700 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(164, 193, 221, 0.8)";
+      ctx.fillText("FINAL SCORE", CONFIG.CENTER_X, 291);
+
+      ctx.font = "900 39px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "#8cfaff";
+      ctx.shadowColor = "rgba(91, 235, 255, 0.35)";
+      ctx.shadowBlur = 18;
+      ctx.fillText(formatScore(finalScore), CONFIG.CENTER_X, 334);
+
+      ctx.shadowBlur = 0;
+      ctx.font = "700 12px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "#b6c8df";
+      ctx.fillText(
+        `BEST COMBO  x${maxComboReached}`,
+        CONFIG.CENTER_X,
+        376
+      );
+
+      if (isNewBest) {
+        const flagPulse = 0.85 + Math.sin(worldClock * 5) * 0.15;
+
+        ctx.globalAlpha = entrance * flagPulse;
+        ctx.font = "900 12px ui-monospace, SFMono-Regular, monospace";
+        ctx.fillStyle = "#ffe29b";
+        ctx.shadowColor = "rgba(255, 216, 124, 0.65)";
+        ctx.shadowBlur = 16;
+        ctx.fillText("★  NEW BEST  ★", CONFIG.CENTER_X, 407);
+      } else {
+        ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+        ctx.fillStyle = "rgba(145, 170, 199, 0.76)";
+        ctx.fillText(
+          `ALL-TIME BEST  ${formatScore(bestScore)}`,
+          CONFIG.CENTER_X,
+          407
+        );
+      }
+
+      const blink = 0.55 + Math.sin(worldClock * 3.4) * 0.45;
+
+      ctx.globalAlpha = entrance * blink;
+      ctx.font = "800 13px ui-sans-serif, system-ui, sans-serif";
+      ctx.fillStyle = "#edfaff";
+      ctx.shadowColor = "rgba(100, 245, 255, 0.55)";
+      ctx.shadowBlur = 12;
+      ctx.fillText(
+        "TAP OR PRESS SPACE TO RESTART",
+        CONFIG.CENTER_X,
+        472
+      );
+
+      ctx.globalAlpha = entrance;
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(140, 169, 199, 0.72)";
+      ctx.shadowBlur = 0;
+      ctx.fillText("ENTER ALSO WORKS", CONFIG.CENTER_X, 497);
+
+      ctx.restore();
+    }
+
+    // ============================================================
+    // RENDER
+    // ============================================================
+
+    function renderArena() {
+      drawOrbitRing();
+      drawCenterStar();
+
+      for (let i = 0; i < asteroids.length; i++) {
+        drawAsteroid(asteroids[i]);
+      }
+
+      if (gameState === "playing" || gameState === "crash") {
+        drawPlayer();
+      }
+
+      drawParticles();
+      drawScorePopups();
+      drawHud();
+    }
+
+    function render() {
+      ctx.setTransform(canvasScaleX, 0, 0, canvasScaleY, 0, 0);
+      ctx.clearRect(0, 0, CONFIG.WORLD_WIDTH, CONFIG.WORLD_HEIGHT);
+
+      drawBackground();
+
+      let shakeX = 0;
+      let shakeY = 0;
+
+      if (shakeTime > 0 && shakeDuration > 0) {
+        const intensity = shakeMagnitude * (shakeTime / shakeDuration);
+        shakeX = random(-intensity, intensity);
+        shakeY = random(-intensity, intensity);
+      }
+
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
+
+      if (gameState === "title") {
+        drawTitleScreen();
+      } else {
+        renderArena();
+
+        if (gameState === "crash") {
+          drawCrashLabel();
+        }
+
+        if (gameState === "gameover") {
+          drawGameOverScreen();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // ============================================================
+    // LOOP
+    // ============================================================
+
+    function frame(now) {
+      const rawDelta = (now - lastFrameTime) / 1000;
+      lastFrameTime = now;
+
+      // Clamping also protects the first frame and tab-resume frames.
+      const dt = clamp(rawDelta, 0, CONFIG.MAX_DELTA_TIME);
+
+      if (!document.hidden) {
+        update(dt);
+      }
+
+      render();
+      requestAnimationFrame(frame);
+    }
+
+    // ============================================================
+    // INITIALIZATION
+    // ============================================================
+
+    initializeTrail();
+    updateShipPosition();
+    setMuteButton();
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
